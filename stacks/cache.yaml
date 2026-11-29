@@ -1,0 +1,127 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: multilambda - ElastiCache Serverless (Valkey) with password users stored in Secrets Manager
+
+Parameters:
+  Env:
+    Type: String
+  SubnetIds:
+    Type: CommaDelimitedList
+  CacheSecurityGroupId:
+    Type: String
+
+Resources:
+  # --- Credentials ----------------------------------------------------------
+
+  # Dedicated key so secret access needs both secretsmanager:GetSecretValue on the
+  # secret and kms:Decrypt on this key (granted in iam.yaml to the API roles only).
+  SecretsKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: !Sub multilambda ${Env} - encrypts the cache credentials in Secrets Manager
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          # Delegate to IAM: a principal can use the key only if its IAM policy allows it
+          - Sid: EnableIamPolicies
+            Effect: Allow
+            Principal: { AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root" }
+            Action: kms:*
+            Resource: "*"
+
+  SecretsKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub alias/multilambda-${Env}-secrets
+      TargetKeyId: !Ref SecretsKey
+
+  # What the Lambdas use to log in to the cache
+  AppUserSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub multilambda/${Env}/cache-app-user
+      Description: Valkey credentials for the todo API Lambdas
+      KmsKeyId: !Ref SecretsKey
+      GenerateSecretString:
+        SecretStringTemplate: '{"username": "todos-app"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+  # The built-in "default" user must be in the group; it is disabled, but still
+  # gets a strong password that nothing reads.
+  DefaultUserSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub multilambda/${Env}/cache-default-user
+      Description: Password of the disabled Valkey default user (not used by the app)
+      KmsKeyId: !Ref SecretsKey
+      GenerateSecretString:
+        SecretStringTemplate: '{"username": "default"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+  # --- Valkey users (RBAC) --------------------------------------------------
+
+  DefaultUser:
+    Type: AWS::ElastiCache::User
+    Properties:
+      UserId: !Sub multilambda-${Env}-default
+      UserName: default
+      Engine: valkey
+      AccessString: off -@all
+      AuthenticationMode:
+        Type: password
+        Passwords:
+          - !Sub "{{resolve:secretsmanager:${DefaultUserSecret}:SecretString:password}}"
+
+  # Only the commands the app uses, only on its own keys
+  AppUser:
+    Type: AWS::ElastiCache::User
+    Properties:
+      UserId: !Sub multilambda-${Env}-app
+      UserName: todos-app
+      Engine: valkey
+      AccessString: on ~todos:* -@all +get +set +del +ping
+      AuthenticationMode:
+        Type: password
+        Passwords:
+          - !Sub "{{resolve:secretsmanager:${AppUserSecret}:SecretString:password}}"
+
+  UserGroup:
+    Type: AWS::ElastiCache::UserGroup
+    Properties:
+      UserGroupId: !Sub multilambda-${Env}
+      Engine: valkey
+      UserIds: [!Ref DefaultUser, !Ref AppUser]
+
+  # --- Cache ----------------------------------------------------------------
+
+  # Serverless: no node sizing, TLS always on. Reachable only from the API
+  # Lambdas' security group, and only with the app user's password.
+  Cache:
+    Type: AWS::ElastiCache::ServerlessCache
+    Properties:
+      ServerlessCacheName: !Sub multilambda-${Env}
+      Engine: valkey
+      MajorEngineVersion: "8"
+      SubnetIds: !Ref SubnetIds
+      SecurityGroupIds: [!Ref CacheSecurityGroupId]
+      UserGroupId: !Ref UserGroup
+      CacheUsageLimits:
+        DataStorage:
+          Maximum: 1
+          Unit: GB
+        ECPUPerSecond:
+          Maximum: 5000
+
+Outputs:
+  CacheHost:
+    Value: !GetAtt Cache.Endpoint.Address
+  CachePort:
+    Value: !GetAtt Cache.Endpoint.Port
+  CacheSecretArn:
+    Value: !Ref AppUserSecret
+  SecretsKeyArn:
+    Value: !GetAtt SecretsKey.Arn

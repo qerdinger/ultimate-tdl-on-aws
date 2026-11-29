@@ -1,0 +1,45 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: multilambda - Lambda layers (common helpers, todos data access + cache, third-party deps)
+
+Parameters:
+  Env:
+    Type: String
+
+Resources:
+  # Content paths are local dirs; `aws cloudformation package` zips and uploads them.
+  # Each dir contains python/, which Lambda adds to sys.path under /opt/python.
+  CommonLayer:
+    Type: AWS::Lambda::LayerVersion
+    Properties:
+      LayerName: !Sub multilambda-common-${Env}
+      Description: HTTP request/response helpers and caller identity
+      Content: ../layers/common
+      CompatibleRuntimes: [python3.13]
+      CompatibleArchitectures: [arm64]
+
+  DataLayer:
+    Type: AWS::Lambda::LayerVersion
+    Properties:
+      LayerName: !Sub multilambda-data-${Env}
+      Description: DynamoDB todos repository and its ElastiCache list cache
+      Content: ../layers/data
+      CompatibleRuntimes: [python3.13]
+      CompatibleArchitectures: [arm64]
+
+  # Built by deploy.sh from layers/deps/requirements.txt
+  DepsLayer:
+    Type: AWS::Lambda::LayerVersion
+    Properties:
+      LayerName: !Sub multilambda-deps-${Env}
+      Description: Third-party packages (Valkey/Redis client)
+      Content: ../.build/layers/deps
+      CompatibleRuntimes: [python3.13]
+      CompatibleArchitectures: [arm64]
+
+Outputs:
+  CommonLayerArn:
+    Value: !Ref CommonLayer
+  DataLayerArn:
+    Value: !Ref DataLayer
+  DepsLayerArn:
+    Value: !Ref DepsLayer

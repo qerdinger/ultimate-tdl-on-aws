@@ -1,0 +1,32 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: multilambda - shared resources (todos DynamoDB table)
+
+Parameters:
+  Env:
+    Type: String
+
+Resources:
+  # One partition per user (userId = Cognito sub), one item per todo
+  TodosTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub multilambda-todos-${Env}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: userId
+          AttributeType: S
+        - AttributeName: todoId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: userId
+          KeyType: HASH
+        - AttributeName: todoId
+          KeyType: RANGE
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+Outputs:
+  TodosTableName:
+    Value: !Ref TodosTable
+  TodosTableArn:
+    Value: !GetAtt TodosTable.Arn

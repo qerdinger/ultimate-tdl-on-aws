@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Todos</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="config.js"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main class="card">
+    <header class="top">
+      <h1>Todos</h1>
+      <div id="user-box" class="user-box" hidden>
+        <span id="user-email"></span>
+        <button id="sign-out" class="link" type="button">Sign out</button>
+      </div>
+    </header>
+
+    <p id="message" class="message" role="status" hidden></p>
+
+    <section id="auth-view" hidden>
+      <form id="sign-in-form" class="stack">
+        <h2>Sign in</h2>
+        <label>Email <input name="email" type="email" autocomplete="username" required></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+        <button type="submit">Sign in</button>
+        <p class="links">
+          <button type="button" class="link" data-show="sign-up-form">Create an account</button>
+          <button type="button" class="link" data-show="forgot-form">Forgot password?</button>
+        </p>
+      </form>
+
+      <form id="sign-up-form" class="stack" hidden>
+        <h2>Create an account</h2>
+        <label>Email <input name="email" type="email" autocomplete="username" required></label>
+        <label>Password
+          <input name="password" type="password" autocomplete="new-password" minlength="8" required>
+          <small>At least 8 characters, with upper and lower case letters and a number.</small>
+        </label>
+        <button type="submit">Create account</button>
+        <p class="links"><button type="button" class="link" data-show="sign-in-form">I already have an account</button></p>
+      </form>
+
+      <form id="confirm-form" class="stack" hidden>
+        <h2>Check your email</h2>
+        <p>Enter the verification code we sent to <strong data-pending-email></strong>.</p>
+        <label>Code <input name="code" inputmode="numeric" autocomplete="one-time-code" required></label>
+        <button type="submit">Verify</button>
+        <p class="links">
+          <button type="button" class="link" id="resend-code">Resend code</button>
+          <button type="button" class="link" data-show="sign-in-form">Back to sign in</button>
+        </p>
+      </form>
+
+      <form id="forgot-form" class="stack" hidden>
+        <h2>Reset your password</h2>
+        <label>Email <input name="email" type="email" autocomplete="username" required></label>
+        <button type="submit">Send reset code</button>
+        <p class="links"><button type="button" class="link" data-show="sign-in-form">Back to sign in</button></p>
+      </form>
+
+      <form id="reset-form" class="stack" hidden>
+        <h2>Choose a new password</h2>
+        <p>Enter the code we sent to <strong data-pending-email></strong>.</p>
+        <label>Code <input name="code" inputmode="numeric" autocomplete="one-time-code" required></label>
+        <label>New password <input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+        <button type="submit">Set password</button>
+        <p class="links"><button type="button" class="link" data-show="sign-in-form">Back to sign in</button></p>
+      </form>
+    </section>
+
+    <section id="todo-view" hidden>
+      <form id="add-form" class="add">
+        <input name="title" maxlength="200" placeholder="What needs doing?" aria-label="New todo" autocomplete="off" required>
+        <button type="submit">Add</button>
+      </form>
+
+      <ul id="todo-list" class="todos" aria-live="polite"></ul>
+
+      <footer class="bar">
+        <span id="count"></span>
+        <div class="filters" role="group" aria-label="Filter">
+          <button type="button" data-filter="all" aria-pressed="true">All</button>
+          <button type="button" data-filter="active" aria-pressed="false">Active</button>
+          <button type="button" data-filter="done" aria-pressed="false">Done</button>
+        </div>
+        <button id="clear-done" type="button" class="link">Clear completed</button>
+      </footer>
+    </section>
+  </main>
+</body>
+</html>

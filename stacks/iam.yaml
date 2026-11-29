@@ -1,0 +1,225 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: multilambda - least-privilege IAM role and log group per Lambda function
+
+Parameters:
+  Env:
+    Type: String
+  TodosTableArn:
+    Type: String
+  CacheSecretArn:
+    Type: String
+  SecretsKeyArn:
+    Type: String
+
+Resources:
+  # Log groups are created here (not by Lambda on first invoke) so each role
+  # can be scoped to its own group instead of logs:* on every log group.
+  ListTodosLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/multilambda-list-todos-${Env}
+      RetentionInDays: 14
+
+  CreateTodoLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/multilambda-create-todo-${Env}
+      RetentionInDays: 14
+
+  UpdateTodoLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/multilambda-update-todo-${Env}
+      RetentionInDays: 14
+
+  DeleteTodoLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/multilambda-delete-todo-${Env}
+      RetentionInDays: 14
+
+  WebLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/multilambda-web-${Env}
+      RetentionInDays: 14
+
+  # What Lambda needs to attach a function to the VPC (network interfaces).
+  # Same EC2 actions as AWSLambdaVPCAccessExecutionRole, without its logs:* on all groups.
+  # These EC2 actions don't support resource-level scoping.
+  LambdaVpcAccessPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action:
+              - ec2:CreateNetworkInterface
+              - ec2:DescribeNetworkInterfaces
+              - ec2:DescribeSubnets
+              - ec2:DeleteNetworkInterface
+              - ec2:AssignPrivateIpAddresses
+              - ec2:UnassignPrivateIpAddresses
+            Resource: "*"
+
+  # Read the cache credentials: this one secret, decrypted with its key only
+  # when the request comes through Secrets Manager (not direct kms:Decrypt calls).
+  CacheSecretReadPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource: !Ref CacheSecretArn
+          - Effect: Allow
+            Action: kms:Decrypt
+            Resource: !Ref SecretsKeyArn
+            Condition:
+              StringEquals:
+                "kms:ViaService": !Sub secretsmanager.${AWS::Region}.amazonaws.com
+
+  # list-todos: query only
+  ListTodosRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+      ManagedPolicyArns: [!Ref LambdaVpcAccessPolicy, !Ref CacheSecretReadPolicy]
+      Policies:
+        - PolicyName: list-todos
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Ref TodosTableArn
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt ListTodosLogGroup.Arn
+
+  # create-todo: put only
+  CreateTodoRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+      ManagedPolicyArns: [!Ref LambdaVpcAccessPolicy, !Ref CacheSecretReadPolicy]
+      Policies:
+        - PolicyName: create-todo
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !Ref TodosTableArn
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt CreateTodoLogGroup.Arn
+
+  # update-todo: update only
+  UpdateTodoRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+      ManagedPolicyArns: [!Ref LambdaVpcAccessPolicy, !Ref CacheSecretReadPolicy]
+      Policies:
+        - PolicyName: update-todo
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !Ref TodosTableArn
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt UpdateTodoLogGroup.Arn
+
+  # delete-todo: delete only
+  DeleteTodoRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+      ManagedPolicyArns: [!Ref LambdaVpcAccessPolicy, !Ref CacheSecretReadPolicy]
+      Policies:
+        - PolicyName: delete-todo
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: dynamodb:DeleteItem
+                Resource: !Ref TodosTableArn
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt DeleteTodoLogGroup.Arn
+
+  # web: serves static files, so logging only (not in the VPC, no data access)
+  WebRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: web
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt WebLogGroup.Arn
+
+Outputs:
+  ListTodosRoleArn:
+    Value: !GetAtt ListTodosRole.Arn
+  CreateTodoRoleArn:
+    Value: !GetAtt CreateTodoRole.Arn
+  UpdateTodoRoleArn:
+    Value: !GetAtt UpdateTodoRole.Arn
+  DeleteTodoRoleArn:
+    Value: !GetAtt DeleteTodoRole.Arn
+  WebRoleArn:
+    Value: !GetAtt WebRole.Arn
+  ListTodosLogGroup:
+    Value: !Ref ListTodosLogGroup
+  CreateTodoLogGroup:
+    Value: !Ref CreateTodoLogGroup
+  UpdateTodoLogGroup:
+    Value: !Ref UpdateTodoLogGroup
+  DeleteTodoLogGroup:
+    Value: !Ref DeleteTodoLogGroup
+  WebLogGroup:
+    Value: !Ref WebLogGroup

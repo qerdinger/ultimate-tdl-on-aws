@@ -1,0 +1,472 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: multilambda - CloudWatch alarms and EventBridge rules, alerting through one SNS topic
+
+Parameters:
+  Env:
+    Type: String
+  AlarmEmail:
+    Type: String
+    Default: ""
+    Description: Optional email subscribed to alerts (confirm the subscription email AWS sends)
+  ApiId:
+    Type: String
+  ListTodosLogGroup:
+    Type: String
+  CreateTodoLogGroup:
+    Type: String
+  UpdateTodoLogGroup:
+    Type: String
+  DeleteTodoLogGroup:
+    Type: String
+
+Conditions:
+  HasEmail: !Not [!Equals [!Ref AlarmEmail, ""]]
+
+Resources:
+  # --- Alert destination ----------------------------------------------------
+
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub multilambda-${Env}-alerts
+      Subscription: !If
+        - HasEmail
+        - [{ Endpoint: !Ref AlarmEmail, Protocol: email }]
+        - !Ref AWS::NoValue
+
+  # Only CloudWatch alarms and EventBridge rules from this account may publish
+  AlertTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref AlertTopic]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: [cloudwatch.amazonaws.com, events.amazonaws.com]
+            Action: sns:Publish
+            Resource: !Ref AlertTopic
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+
+  # --- Lambda ---------------------------------------------------------------
+  # Errors = unhandled exceptions and timeouts (validation 4xx responses are not errors)
+
+  ListTodosErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub multilambda-${Env}-list-todos-errors
+      AlarmDescription: list-todos raised an unhandled error or timed out
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{ Name: FunctionName, Value: !Sub "multilambda-list-todos-${Env}" }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  CreateTodoErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub multilambda-${Env}-create-todo-errors
+      AlarmDescription: create-todo raised an unhandled error or timed out
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{ Name: FunctionName, Value: !Sub "multilambda-create-todo-${Env}" }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  UpdateTodoErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub multilambda-${Env}-update-todo-errors
+      AlarmDescription: update-todo raised an unhandled error or timed out
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{ Name: FunctionName, Value: !Sub "multilambda-update-todo-${Env}" }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  DeleteTodoErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub multilambda-${Env}-delete-todo-errors
+      AlarmDescription: delete-todo raised an unhandled error or timed out
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{ Name: FunctionName, Value: !Sub "multilambda-delete-todo-${Env}" }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  WebErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub multilambda-${Env}-web-errors
+      AlarmDescription: The web Lambda raised an unhandled error or timed out (the app may not load)
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{ Name: FunctionName, Value: !Sub "multilambda-web-${Env}" }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  # One alarm for all functions: throttling means account/function concurrency is exhausted
+  LambdaThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub multilambda-${Env}-lambda-throttles
+      AlarmDescription: At least one function was throttled (concurrency limit reached)
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+      Metrics:
+        - Id: total
+          Expression: FILL(list, 0) + FILL(create, 0) + FILL(upd, 0) + FILL(del, 0) + FILL(web, 0)
+          Label: Throttles (all functions)
+        - Id: list
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/Lambda
+              MetricName: Throttles
+              Dimensions: [{ Name: FunctionName, Value: !Sub "multilambda-list-todos-${Env}" }]
+            Period: 300
+            Stat: Sum
+        - Id: create
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/Lambda
+              MetricName: Throttles
+              Dimensions: [{ Name: FunctionName, Value: !Sub "multilambda-create-todo-${Env}" }]
+            Period: 300
+            Stat: Sum
+        - Id: upd
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/Lambda
+              MetricName: Throttles
+              Dimensions: [{ Name: FunctionName, Value: !Sub "multilambda-update-todo-${Env}" }]
+            Period: 300
+            Stat: Sum
+        - Id: del
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/Lambda
+              MetricName: Throttles
+              Dimensions: [{ Name: FunctionName, Value: !Sub "multilambda-delete-todo-${Env}" }]
+            Period: 300
+            Stat: Sum
+        - Id: web
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/Lambda
+              MetricName: Throttles
+              Dimensions: [{ Name: FunctionName, Value: !Sub "multilambda-web-${Env}" }]
+            Period: 300
+            Stat: Sum
+
+  # --- API Gateway ----------------------------------------------------------
+
+  Api5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub multilambda-${Env}-api-5xx
+      AlarmDescription: The API returned 5 or more server errors in 5 minutes
+      Namespace: AWS/ApiGateway
+      MetricName: 5xx
+      Dimensions: [{ Name: ApiId, Value: !Ref ApiId }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  ApiLatencyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub multilambda-${Env}-api-latency
+      AlarmDescription: API p95 latency above 1 second for 15 minutes
+      Namespace: AWS/ApiGateway
+      MetricName: Latency
+      Dimensions: [{ Name: ApiId, Value: !Ref ApiId }]
+      ExtendedStatistic: p95
+      Period: 300
+      EvaluationPeriods: 3
+      Threshold: 1000
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  # --- DynamoDB -------------------------------------------------------------
+
+  DynamoDbThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub multilambda-${Env}-dynamodb-throttles
+      AlarmDescription: Requests to the todos table were throttled
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+      Metrics:
+        - Id: total
+          Expression: FILL(reads, 0) + FILL(writes, 0)
+          Label: Throttle events (read + write)
+        - Id: reads
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/DynamoDB
+              MetricName: ReadThrottleEvents
+              Dimensions: [{ Name: TableName, Value: !Sub "multilambda-todos-${Env}" }]
+            Period: 300
+            Stat: Sum
+        - Id: writes
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/DynamoDB
+              MetricName: WriteThrottleEvents
+              Dimensions: [{ Name: TableName, Value: !Sub "multilambda-todos-${Env}" }]
+            Period: 300
+            Stat: Sum
+
+  # --- Cache ----------------------------------------------------------------
+
+  # The cache fails open, so users never see an outage: count the
+  # "cache degraded" warnings the data layer logs instead.
+  ListTodosCacheDegradedFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref ListTodosLogGroup
+      FilterPattern: '"cache degraded"'
+      MetricTransformations:
+        - MetricNamespace: !Sub multilambda/${Env}
+          MetricName: CacheDegraded
+          MetricValue: "1"
+          Unit: Count
+
+  CreateTodoCacheDegradedFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref CreateTodoLogGroup
+      FilterPattern: '"cache degraded"'
+      MetricTransformations:
+        - MetricNamespace: !Sub multilambda/${Env}
+          MetricName: CacheDegraded
+          MetricValue: "1"
+          Unit: Count
+
+  UpdateTodoCacheDegradedFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref UpdateTodoLogGroup
+      FilterPattern: '"cache degraded"'
+      MetricTransformations:
+        - MetricNamespace: !Sub multilambda/${Env}
+          MetricName: CacheDegraded
+          MetricValue: "1"
+          Unit: Count
+
+  DeleteTodoCacheDegradedFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref DeleteTodoLogGroup
+      FilterPattern: '"cache degraded"'
+      MetricTransformations:
+        - MetricNamespace: !Sub multilambda/${Env}
+          MetricName: CacheDegraded
+          MetricValue: "1"
+          Unit: Count
+
+  CacheDegradedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub multilambda-${Env}-cache-degraded
+      AlarmDescription: The cache or its credentials failed 5+ times in 5 minutes; requests are being served from DynamoDB
+      Namespace: !Sub multilambda/${Env}
+      MetricName: CacheDegraded
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  CacheThrottledAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub multilambda-${Env}-elasticache-throttled
+      AlarmDescription: ElastiCache throttled commands (load above the ECPU limit or scaling too fast)
+      Namespace: AWS/ElastiCache
+      MetricName: ThrottledCmds
+      Dimensions: [{ Name: clusterId, Value: !Sub "multilambda-${Env}" }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  CacheStorageAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub multilambda-${Env}-elasticache-storage
+      AlarmDescription: Cache data above 800 MB of its 1 GB limit (cache.yaml CacheUsageLimits)
+      Namespace: AWS/ElastiCache
+      MetricName: BytesUsedForCache
+      Dimensions: [{ Name: clusterId, Value: !Sub "multilambda-${Env}" }]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 800000000
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  # --- EventBridge ----------------------------------------------------------
+
+  # Ops event log: every matched event is also kept here, for history.
+  # EventBridge targets need the ARN without GetAtt's trailing ":*", hence the !Sub ARNs below.
+  OpsEventsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/events/multilambda-${Env}
+      RetentionInDays: 90
+
+  # EventBridge needs a log resource policy to write into the group
+  OpsEventsLogPolicy:
+    Type: AWS::Logs::ResourcePolicy
+    Properties:
+      PolicyName: !Sub multilambda-${Env}-events
+      PolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": { "Service": ["events.amazonaws.com", "delivery.logs.amazonaws.com"] },
+            "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+            "Resource": "${OpsEventsLogGroup.Arn}"
+          }]
+        }
+
+  # A deploy of this environment failed or is rolling back (root or any nested stack)
+  StackFailureRule:
+    Type: AWS::Events::Rule
+    DependsOn: OpsEventsLogPolicy
+    Properties:
+      Name: !Sub multilambda-${Env}-stack-failures
+      Description: CloudFormation failures and rollbacks for this environment's stacks
+      EventPattern:
+        source: [aws.cloudformation]
+        detail-type: [CloudFormation Stack Status Change]
+        resources:
+          - prefix: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/multilambda-${Env}"
+        detail:
+          status-details:
+            status:
+              - ROLLBACK_IN_PROGRESS
+              - UPDATE_ROLLBACK_IN_PROGRESS
+              - UPDATE_ROLLBACK_FAILED
+              - DELETE_FAILED
+      Targets:
+        - Id: alert
+          Arn: !Ref AlertTopic
+          InputTransformer:
+            InputPathsMap:
+              stack: $.detail.stack-id
+              status: $.detail.status-details.status
+              reason: $.detail.status-details.status-reason
+            InputTemplate: '"CloudFormation stack <stack> is <status>. Reason: <reason>"'
+        - Id: log
+          Arn: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${OpsEventsLogGroup}"
+
+  # AWS-side incidents and scheduled changes affecting this account (any service)
+  HealthEventRule:
+    Type: AWS::Events::Rule
+    DependsOn: OpsEventsLogPolicy
+    Properties:
+      Name: !Sub multilambda-${Env}-aws-health
+      Description: AWS Health events for this account
+      EventPattern:
+        source: [aws.health]
+        detail-type: [AWS Health Event]
+      Targets:
+        - Id: alert
+          Arn: !Ref AlertTopic
+          InputTransformer:
+            InputPathsMap:
+              service: $.detail.service
+              type: $.detail.eventTypeCode
+              category: $.detail.eventTypeCategory
+            InputTemplate: '"AWS Health: <service> <category> event <type>. See the AWS Health Dashboard."'
+        - Id: log
+          Arn: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${OpsEventsLogGroup}"
+
+  # History of every state change of this environment's alarms (alarms already notify SNS)
+  AlarmStateRule:
+    Type: AWS::Events::Rule
+    DependsOn: OpsEventsLogPolicy
+    Properties:
+      Name: !Sub multilambda-${Env}-alarm-history
+      Description: Records state changes of this environment's alarms
+      EventPattern:
+        source: [aws.cloudwatch]
+        detail-type: [CloudWatch Alarm State Change]
+        resources:
+          - prefix: !Sub "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:multilambda-${Env}-"
+      Targets:
+        - Id: log
+          Arn: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${OpsEventsLogGroup}"
+
+Outputs:
+  AlertTopicArn:
+    Value: !Ref AlertTopic
+  OpsEventsLogGroup:
+    Value: !Ref OpsEventsLogGroup

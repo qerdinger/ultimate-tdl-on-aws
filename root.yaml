@@ -1,0 +1,112 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: multilambda todo app - root stack wiring the nested stacks
+
+Parameters:
+  Env:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, prod]
+  AlarmEmail:
+    Type: String
+    Default: ""
+    Description: Optional email for alarm and event notifications
+
+Resources:
+  SharedStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: stacks/shared.yaml
+      Parameters:
+        Env: !Ref Env
+
+  AuthStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: stacks/auth.yaml
+      Parameters:
+        Env: !Ref Env
+
+  NetworkStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: stacks/network.yaml
+      Parameters:
+        Env: !Ref Env
+        TodosTableArn: !GetAtt SharedStack.Outputs.TodosTableArn
+
+  CacheStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: stacks/cache.yaml
+      Parameters:
+        Env: !Ref Env
+        SubnetIds: !GetAtt NetworkStack.Outputs.PrivateSubnetIds
+        CacheSecurityGroupId: !GetAtt NetworkStack.Outputs.CacheSecurityGroupId
+
+  IamStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: stacks/iam.yaml
+      Parameters:
+        Env: !Ref Env
+        TodosTableArn: !GetAtt SharedStack.Outputs.TodosTableArn
+        CacheSecretArn: !GetAtt CacheStack.Outputs.CacheSecretArn
+        SecretsKeyArn: !GetAtt CacheStack.Outputs.SecretsKeyArn
+
+  LayersStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: stacks/layers.yaml
+      Parameters:
+        Env: !Ref Env
+
+  ApiStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: stacks/api.yaml
+      Parameters:
+        Env: !Ref Env
+        TodosTableName: !GetAtt SharedStack.Outputs.TodosTableName
+        IssuerUrl: !GetAtt AuthStack.Outputs.IssuerUrl
+        UserPoolClientId: !GetAtt AuthStack.Outputs.UserPoolClientId
+        SubnetIds: !GetAtt NetworkStack.Outputs.PrivateSubnetIds
+        LambdaSecurityGroupId: !GetAtt NetworkStack.Outputs.LambdaSecurityGroupId
+        CacheHost: !GetAtt CacheStack.Outputs.CacheHost
+        CachePort: !GetAtt CacheStack.Outputs.CachePort
+        CacheSecretArn: !GetAtt CacheStack.Outputs.CacheSecretArn
+        ListTodosRoleArn: !GetAtt IamStack.Outputs.ListTodosRoleArn
+        CreateTodoRoleArn: !GetAtt IamStack.Outputs.CreateTodoRoleArn
+        UpdateTodoRoleArn: !GetAtt IamStack.Outputs.UpdateTodoRoleArn
+        DeleteTodoRoleArn: !GetAtt IamStack.Outputs.DeleteTodoRoleArn
+        WebRoleArn: !GetAtt IamStack.Outputs.WebRoleArn
+        ListTodosLogGroup: !GetAtt IamStack.Outputs.ListTodosLogGroup
+        CreateTodoLogGroup: !GetAtt IamStack.Outputs.CreateTodoLogGroup
+        UpdateTodoLogGroup: !GetAtt IamStack.Outputs.UpdateTodoLogGroup
+        DeleteTodoLogGroup: !GetAtt IamStack.Outputs.DeleteTodoLogGroup
+        WebLogGroup: !GetAtt IamStack.Outputs.WebLogGroup
+        CommonLayerArn: !GetAtt LayersStack.Outputs.CommonLayerArn
+        DataLayerArn: !GetAtt LayersStack.Outputs.DataLayerArn
+        DepsLayerArn: !GetAtt LayersStack.Outputs.DepsLayerArn
+
+  MonitoringStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: stacks/monitoring.yaml
+      Parameters:
+        Env: !Ref Env
+        AlarmEmail: !Ref AlarmEmail
+        ApiId: !GetAtt ApiStack.Outputs.ApiId
+        ListTodosLogGroup: !GetAtt IamStack.Outputs.ListTodosLogGroup
+        CreateTodoLogGroup: !GetAtt IamStack.Outputs.CreateTodoLogGroup
+        UpdateTodoLogGroup: !GetAtt IamStack.Outputs.UpdateTodoLogGroup
+        DeleteTodoLogGroup: !GetAtt IamStack.Outputs.DeleteTodoLogGroup
+
+Outputs:
+  AlertTopicArn:
+    Value: !GetAtt MonitoringStack.Outputs.AlertTopicArn
+  AppUrl:
+    Value: !GetAtt ApiStack.Outputs.AppUrl
+  UserPoolId:
+    Value: !GetAtt AuthStack.Outputs.UserPoolId
+  UserPoolClientId:
+    Value: !GetAtt AuthStack.Outputs.UserPoolClientId

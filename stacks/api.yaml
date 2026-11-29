@@ -1,0 +1,331 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: multilambda - web + todo Lambdas behind one API Gateway HTTP API with a Cognito JWT authorizer
+
+Parameters:
+  Env:
+    Type: String
+  TodosTableName:
+    Type: String
+  IssuerUrl:
+    Type: String
+  UserPoolClientId:
+    Type: String
+  SubnetIds:
+    Type: CommaDelimitedList
+  LambdaSecurityGroupId:
+    Type: String
+  CacheHost:
+    Type: String
+  CachePort:
+    Type: String
+  CacheSecretArn:
+    Type: String
+  ListTodosRoleArn:
+    Type: String
+  CreateTodoRoleArn:
+    Type: String
+  UpdateTodoRoleArn:
+    Type: String
+  DeleteTodoRoleArn:
+    Type: String
+  WebRoleArn:
+    Type: String
+  ListTodosLogGroup:
+    Type: String
+  CreateTodoLogGroup:
+    Type: String
+  UpdateTodoLogGroup:
+    Type: String
+  DeleteTodoLogGroup:
+    Type: String
+  WebLogGroup:
+    Type: String
+  CommonLayerArn:
+    Type: String
+  DataLayerArn:
+    Type: String
+  DepsLayerArn:
+    Type: String
+
+Resources:
+  # --- Todo Lambdas (in the VPC, to reach the cache) ------------------------
+
+  ListTodosFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub multilambda-list-todos-${Env}
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Timeout: 10
+      Role: !Ref ListTodosRoleArn
+      LoggingConfig:
+        LogGroup: !Ref ListTodosLogGroup
+      Layers: [!Ref CommonLayerArn, !Ref DataLayerArn, !Ref DepsLayerArn]
+      VpcConfig:
+        SubnetIds: !Ref SubnetIds
+        SecurityGroupIds: [!Ref LambdaSecurityGroupId]
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref TodosTableName
+          CACHE_HOST: !Ref CacheHost
+          CACHE_PORT: !Ref CachePort
+          CACHE_SECRET_ARN: !Ref CacheSecretArn
+      Code: ../functions/list_todos
+
+  CreateTodoFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub multilambda-create-todo-${Env}
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Timeout: 10
+      Role: !Ref CreateTodoRoleArn
+      LoggingConfig:
+        LogGroup: !Ref CreateTodoLogGroup
+      Layers: [!Ref CommonLayerArn, !Ref DataLayerArn, !Ref DepsLayerArn]
+      VpcConfig:
+        SubnetIds: !Ref SubnetIds
+        SecurityGroupIds: [!Ref LambdaSecurityGroupId]
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref TodosTableName
+          CACHE_HOST: !Ref CacheHost
+          CACHE_PORT: !Ref CachePort
+          CACHE_SECRET_ARN: !Ref CacheSecretArn
+      Code: ../functions/create_todo
+
+  UpdateTodoFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub multilambda-update-todo-${Env}
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Timeout: 10
+      Role: !Ref UpdateTodoRoleArn
+      LoggingConfig:
+        LogGroup: !Ref UpdateTodoLogGroup
+      Layers: [!Ref CommonLayerArn, !Ref DataLayerArn, !Ref DepsLayerArn]
+      VpcConfig:
+        SubnetIds: !Ref SubnetIds
+        SecurityGroupIds: [!Ref LambdaSecurityGroupId]
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref TodosTableName
+          CACHE_HOST: !Ref CacheHost
+          CACHE_PORT: !Ref CachePort
+          CACHE_SECRET_ARN: !Ref CacheSecretArn
+      Code: ../functions/update_todo
+
+  DeleteTodoFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub multilambda-delete-todo-${Env}
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Timeout: 10
+      Role: !Ref DeleteTodoRoleArn
+      LoggingConfig:
+        LogGroup: !Ref DeleteTodoLogGroup
+      Layers: [!Ref CommonLayerArn, !Ref DataLayerArn, !Ref DepsLayerArn]
+      VpcConfig:
+        SubnetIds: !Ref SubnetIds
+        SecurityGroupIds: [!Ref LambdaSecurityGroupId]
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref TodosTableName
+          CACHE_HOST: !Ref CacheHost
+          CACHE_PORT: !Ref CachePort
+          CACHE_SECRET_ARN: !Ref CacheSecretArn
+      Code: ../functions/delete_todo
+
+  # --- Web Lambda (serves the frontend; no VPC, no data access) -------------
+
+  WebFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub multilambda-web-${Env}
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Timeout: 5
+      Role: !Ref WebRoleArn
+      LoggingConfig:
+        LogGroup: !Ref WebLogGroup
+      Environment:
+        Variables:
+          USER_POOL_CLIENT_ID: !Ref UserPoolClientId
+      Code: ../functions/web
+
+  # --- API Gateway (HTTP API) ----------------------------------------------
+
+  # The web app and the API share this origin, so no CORS configuration is needed
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub multilambda-api-${Env}
+      ProtocolType: HTTP
+
+  DefaultStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 100
+        ThrottlingRateLimit: 50
+
+  # Verifies the Cognito access token (signature, expiry, issuer, client id)
+  # before any todo Lambda runs; the claims reach the function in requestContext.
+  JwtAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref HttpApi
+      Name: cognito
+      AuthorizerType: JWT
+      IdentitySource: [$request.header.Authorization]
+      JwtConfiguration:
+        Issuer: !Ref IssuerUrl
+        Audience: [!Ref UserPoolClientId]
+
+  ListTodosIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt ListTodosFunction.Arn
+      PayloadFormatVersion: "2.0"
+
+  CreateTodoIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt CreateTodoFunction.Arn
+      PayloadFormatVersion: "2.0"
+
+  UpdateTodoIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt UpdateTodoFunction.Arn
+      PayloadFormatVersion: "2.0"
+
+  DeleteTodoIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt DeleteTodoFunction.Arn
+      PayloadFormatVersion: "2.0"
+
+  WebIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt WebFunction.Arn
+      PayloadFormatVersion: "2.0"
+
+  ListTodosRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /todos
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${ListTodosIntegration}
+
+  CreateTodoRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /todos
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${CreateTodoIntegration}
+
+  UpdateTodoRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PATCH /todos/{id}
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${UpdateTodoIntegration}
+
+  DeleteTodoRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /todos/{id}
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${DeleteTodoIntegration}
+
+  # Public: the page itself. The more specific /todos routes above take precedence.
+  WebRootRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /
+      Target: !Sub integrations/${WebIntegration}
+
+  WebFilesRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /{proxy+}
+      Target: !Sub integrations/${WebIntegration}
+
+  # Allow API Gateway to invoke each function
+  ListTodosPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ListTodosFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  CreateTodoPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref CreateTodoFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  UpdateTodoPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref UpdateTodoFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  DeleteTodoPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref DeleteTodoFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  WebPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref WebFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+Outputs:
+  AppUrl:
+    Value: !GetAtt HttpApi.ApiEndpoint
+  ApiId:
+    Value: !Ref HttpApi
