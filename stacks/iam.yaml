@@ -1,48 +1,69 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: multilambda - least-privilege IAM role and log group per Lambda function
+Description: multilambda - least-privilege IAM role and encrypted log group per Lambda function
 
 Parameters:
   Env:
     Type: String
   TodosTableArn:
     Type: String
+  VaultsTableArn:
+    Type: String
   CacheSecretArn:
     Type: String
   SecretsKeyArn:
     Type: String
+  DataKeyArn:
+    Type: String
+  LogsKeyArn:
+    Type: String
 
 Resources:
   # Log groups are created here (not by Lambda on first invoke) so each role
-  # can be scoped to its own group instead of logs:* on every log group.
+  # can be scoped to its own group instead of logs:* on every log group,
+  # and so they're encrypted with the logs key from the start.
   ListTodosLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub /aws/lambda/multilambda-list-todos-${Env}
       RetentionInDays: 14
+      KmsKeyId: !Ref LogsKeyArn
 
   CreateTodoLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub /aws/lambda/multilambda-create-todo-${Env}
       RetentionInDays: 14
+      KmsKeyId: !Ref LogsKeyArn
 
   UpdateTodoLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub /aws/lambda/multilambda-update-todo-${Env}
       RetentionInDays: 14
+      KmsKeyId: !Ref LogsKeyArn
 
   DeleteTodoLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub /aws/lambda/multilambda-delete-todo-${Env}
       RetentionInDays: 14
+      KmsKeyId: !Ref LogsKeyArn
+
+  VaultLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/multilambda-vault-${Env}
+      RetentionInDays: 14
+      KmsKeyId: !Ref LogsKeyArn
 
   WebLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub /aws/lambda/multilambda-web-${Env}
       RetentionInDays: 14
+      KmsKeyId: !Ref LogsKeyArn
+
+  # --- Shared policies ------------------------------------------------------
 
   # What Lambda needs to attach a function to the VPC (network interfaces).
   # Same EC2 actions as AWSLambdaVPCAccessExecutionRole, without its logs:* on all groups.
@@ -81,6 +102,22 @@ Resources:
               StringEquals:
                 "kms:ViaService": !Sub secretsmanager.${AWS::Region}.amazonaws.com
 
+  # Lambda decrypts a function's environment variables with its execution role
+  LambdaEnvDecryptPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: kms:Decrypt
+            Resource: !Ref DataKeyArn
+            Condition:
+              StringEquals:
+                "kms:ViaService": !Sub lambda.${AWS::Region}.amazonaws.com
+
+  # --- Roles ----------------------------------------------------------------
+
   # list-todos: query only
   ListTodosRole:
     Type: AWS::IAM::Role
@@ -93,7 +130,7 @@ Resources:
             Action: sts:AssumeRole
             Condition:
               StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
-      ManagedPolicyArns: [!Ref LambdaVpcAccessPolicy, !Ref CacheSecretReadPolicy]
+      ManagedPolicyArns: [!Ref LambdaVpcAccessPolicy, !Ref CacheSecretReadPolicy, !Ref LambdaEnvDecryptPolicy]
       Policies:
         - PolicyName: list-todos
           PolicyDocument:
@@ -118,7 +155,7 @@ Resources:
             Action: sts:AssumeRole
             Condition:
               StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
-      ManagedPolicyArns: [!Ref LambdaVpcAccessPolicy, !Ref CacheSecretReadPolicy]
+      ManagedPolicyArns: [!Ref LambdaVpcAccessPolicy, !Ref CacheSecretReadPolicy, !Ref LambdaEnvDecryptPolicy]
       Policies:
         - PolicyName: create-todo
           PolicyDocument:
@@ -143,7 +180,7 @@ Resources:
             Action: sts:AssumeRole
             Condition:
               StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
-      ManagedPolicyArns: [!Ref LambdaVpcAccessPolicy, !Ref CacheSecretReadPolicy]
+      ManagedPolicyArns: [!Ref LambdaVpcAccessPolicy, !Ref CacheSecretReadPolicy, !Ref LambdaEnvDecryptPolicy]
       Policies:
         - PolicyName: update-todo
           PolicyDocument:
@@ -168,7 +205,7 @@ Resources:
             Action: sts:AssumeRole
             Condition:
               StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
-      ManagedPolicyArns: [!Ref LambdaVpcAccessPolicy, !Ref CacheSecretReadPolicy]
+      ManagedPolicyArns: [!Ref LambdaVpcAccessPolicy, !Ref CacheSecretReadPolicy, !Ref LambdaEnvDecryptPolicy]
       Policies:
         - PolicyName: delete-todo
           PolicyDocument:
@@ -180,6 +217,35 @@ Resources:
               - Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !GetAtt DeleteTodoLogGroup.Arn
+
+  # vault: the user's wrapped key, plus wiping their todos when they reset a
+  # forgotten passphrase (the old todos are unreadable without the old key)
+  VaultRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+      ManagedPolicyArns: [!Ref LambdaVpcAccessPolicy, !Ref CacheSecretReadPolicy, !Ref LambdaEnvDecryptPolicy]
+      Policies:
+        - PolicyName: vault
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem]
+                Resource: !Ref VaultsTableArn
+              - Effect: Allow
+                Action: [dynamodb:Query, dynamodb:BatchWriteItem]
+                Resource: !Ref TodosTableArn
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt VaultLogGroup.Arn
 
   # web: serves static files, so logging only (not in the VPC, no data access)
   WebRole:
@@ -193,6 +259,7 @@ Resources:
             Action: sts:AssumeRole
             Condition:
               StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+      ManagedPolicyArns: [!Ref LambdaEnvDecryptPolicy]
       Policies:
         - PolicyName: web
           PolicyDocument:
@@ -211,6 +278,8 @@ Outputs:
     Value: !GetAtt UpdateTodoRole.Arn
   DeleteTodoRoleArn:
     Value: !GetAtt DeleteTodoRole.Arn
+  VaultRoleArn:
+    Value: !GetAtt VaultRole.Arn
   WebRoleArn:
     Value: !GetAtt WebRole.Arn
   ListTodosLogGroup:
@@ -221,5 +290,7 @@ Outputs:
     Value: !Ref UpdateTodoLogGroup
   DeleteTodoLogGroup:
     Value: !Ref DeleteTodoLogGroup
+  VaultLogGroup:
+    Value: !Ref VaultLogGroup
   WebLogGroup:
     Value: !Ref WebLogGroup

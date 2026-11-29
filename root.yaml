@@ -12,12 +12,20 @@ Parameters:
     Description: Optional email for alarm and event notifications
 
 Resources:
+  KeysStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: stacks/keys.yaml
+      Parameters:
+        Env: !Ref Env
+
   SharedStack:
     Type: AWS::CloudFormation::Stack
     Properties:
       TemplateURL: stacks/shared.yaml
       Parameters:
         Env: !Ref Env
+        DataKeyArn: !GetAtt KeysStack.Outputs.DataKeyArn
 
   AuthStack:
     Type: AWS::CloudFormation::Stack
@@ -33,6 +41,7 @@ Resources:
       Parameters:
         Env: !Ref Env
         TodosTableArn: !GetAtt SharedStack.Outputs.TodosTableArn
+        VaultsTableArn: !GetAtt SharedStack.Outputs.VaultsTableArn
 
   CacheStack:
     Type: AWS::CloudFormation::Stack
@@ -42,6 +51,8 @@ Resources:
         Env: !Ref Env
         SubnetIds: !GetAtt NetworkStack.Outputs.PrivateSubnetIds
         CacheSecurityGroupId: !GetAtt NetworkStack.Outputs.CacheSecurityGroupId
+        SecretsKeyArn: !GetAtt KeysStack.Outputs.SecretsKeyArn
+        DataKeyArn: !GetAtt KeysStack.Outputs.DataKeyArn
 
   IamStack:
     Type: AWS::CloudFormation::Stack
@@ -50,8 +61,11 @@ Resources:
       Parameters:
         Env: !Ref Env
         TodosTableArn: !GetAtt SharedStack.Outputs.TodosTableArn
+        VaultsTableArn: !GetAtt SharedStack.Outputs.VaultsTableArn
         CacheSecretArn: !GetAtt CacheStack.Outputs.CacheSecretArn
-        SecretsKeyArn: !GetAtt CacheStack.Outputs.SecretsKeyArn
+        SecretsKeyArn: !GetAtt KeysStack.Outputs.SecretsKeyArn
+        DataKeyArn: !GetAtt KeysStack.Outputs.DataKeyArn
+        LogsKeyArn: !GetAtt KeysStack.Outputs.LogsKeyArn
 
   LayersStack:
     Type: AWS::CloudFormation::Stack
@@ -67,6 +81,8 @@ Resources:
       Parameters:
         Env: !Ref Env
         TodosTableName: !GetAtt SharedStack.Outputs.TodosTableName
+        VaultsTableName: !GetAtt SharedStack.Outputs.VaultsTableName
+        DataKeyArn: !GetAtt KeysStack.Outputs.DataKeyArn
         IssuerUrl: !GetAtt AuthStack.Outputs.IssuerUrl
         UserPoolClientId: !GetAtt AuthStack.Outputs.UserPoolClientId
         SubnetIds: !GetAtt NetworkStack.Outputs.PrivateSubnetIds
@@ -78,11 +94,13 @@ Resources:
         CreateTodoRoleArn: !GetAtt IamStack.Outputs.CreateTodoRoleArn
         UpdateTodoRoleArn: !GetAtt IamStack.Outputs.UpdateTodoRoleArn
         DeleteTodoRoleArn: !GetAtt IamStack.Outputs.DeleteTodoRoleArn
+        VaultRoleArn: !GetAtt IamStack.Outputs.VaultRoleArn
         WebRoleArn: !GetAtt IamStack.Outputs.WebRoleArn
         ListTodosLogGroup: !GetAtt IamStack.Outputs.ListTodosLogGroup
         CreateTodoLogGroup: !GetAtt IamStack.Outputs.CreateTodoLogGroup
         UpdateTodoLogGroup: !GetAtt IamStack.Outputs.UpdateTodoLogGroup
         DeleteTodoLogGroup: !GetAtt IamStack.Outputs.DeleteTodoLogGroup
+        VaultLogGroup: !GetAtt IamStack.Outputs.VaultLogGroup
         WebLogGroup: !GetAtt IamStack.Outputs.WebLogGroup
         CommonLayerArn: !GetAtt LayersStack.Outputs.CommonLayerArn
         DataLayerArn: !GetAtt LayersStack.Outputs.DataLayerArn
@@ -100,6 +118,9 @@ Resources:
         CreateTodoLogGroup: !GetAtt IamStack.Outputs.CreateTodoLogGroup
         UpdateTodoLogGroup: !GetAtt IamStack.Outputs.UpdateTodoLogGroup
         DeleteTodoLogGroup: !GetAtt IamStack.Outputs.DeleteTodoLogGroup
+        VaultLogGroup: !GetAtt IamStack.Outputs.VaultLogGroup
+        AlertsKeyArn: !GetAtt KeysStack.Outputs.AlertsKeyArn
+        LogsKeyArn: !GetAtt KeysStack.Outputs.LogsKeyArn
 
 Outputs:
   AlertTopicArn:

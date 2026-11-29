@@ -8,6 +8,7 @@ Entries expire after TTL_SECONDS, which bounds staleness if an invalidation is l
 import json
 import logging
 import os
+import ssl
 
 import boto3
 import redis  # from the deps layer; speaks the Valkey protocol
@@ -42,7 +43,10 @@ def _connect():
             port=int(os.environ.get("CACHE_PORT", "6379")),
             username=secret["username"],
             password=secret["password"],
-            ssl=True,  # ElastiCache Serverless requires TLS
+            # ElastiCache Serverless requires TLS; verify its certificate, TLS 1.2 or newer
+            ssl=True,
+            ssl_cert_reqs="required",
+            ssl_min_version=ssl.TLSVersion.TLSv1_2,
             socket_connect_timeout=1,
             socket_timeout=1,
             # Skip CLIENT SETINFO on connect: the app user may only run get/set/del/ping

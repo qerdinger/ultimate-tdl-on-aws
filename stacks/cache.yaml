@@ -8,32 +8,15 @@ Parameters:
     Type: CommaDelimitedList
   CacheSecurityGroupId:
     Type: String
+  SecretsKeyArn:
+    Type: String
+    Description: KMS key for the secrets (keys.yaml); reading them needs kms:Decrypt on it too
+  DataKeyArn:
+    Type: String
+    Description: KMS key for the cached data at rest (keys.yaml)
 
 Resources:
   # --- Credentials ----------------------------------------------------------
-
-  # Dedicated key so secret access needs both secretsmanager:GetSecretValue on the
-  # secret and kms:Decrypt on this key (granted in iam.yaml to the API roles only).
-  SecretsKey:
-    Type: AWS::KMS::Key
-    Properties:
-      Description: !Sub multilambda ${Env} - encrypts the cache credentials in Secrets Manager
-      EnableKeyRotation: true
-      KeyPolicy:
-        Version: "2012-10-17"
-        Statement:
-          # Delegate to IAM: a principal can use the key only if its IAM policy allows it
-          - Sid: EnableIamPolicies
-            Effect: Allow
-            Principal: { AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root" }
-            Action: kms:*
-            Resource: "*"
-
-  SecretsKeyAlias:
-    Type: AWS::KMS::Alias
-    Properties:
-      AliasName: !Sub alias/multilambda-${Env}-secrets
-      TargetKeyId: !Ref SecretsKey
 
   # What the Lambdas use to log in to the cache
   AppUserSecret:
@@ -41,7 +24,7 @@ Resources:
     Properties:
       Name: !Sub multilambda/${Env}/cache-app-user
       Description: Valkey credentials for the todo API Lambdas
-      KmsKeyId: !Ref SecretsKey
+      KmsKeyId: !Ref SecretsKeyArn
       GenerateSecretString:
         SecretStringTemplate: '{"username": "todos-app"}'
         GenerateStringKey: password
@@ -55,7 +38,7 @@ Resources:
     Properties:
       Name: !Sub multilambda/${Env}/cache-default-user
       Description: Password of the disabled Valkey default user (not used by the app)
-      KmsKeyId: !Ref SecretsKey
+      KmsKeyId: !Ref SecretsKeyArn
       GenerateSecretString:
         SecretStringTemplate: '{"username": "default"}'
         GenerateStringKey: password
@@ -98,8 +81,9 @@ Resources:
 
   # --- Cache ----------------------------------------------------------------
 
-  # Serverless: no node sizing, TLS always on. Reachable only from the API
-  # Lambdas' security group, and only with the app user's password.
+  # Serverless: no node sizing, TLS always on (in transit), data key at rest.
+  # Reachable only from the API Lambdas' security group, and only with the app
+  # user's password. The cached todo lists are browser ciphertext anyway.
   Cache:
     Type: AWS::ElastiCache::ServerlessCache
     Properties:
@@ -109,6 +93,7 @@ Resources:
       SubnetIds: !Ref SubnetIds
       SecurityGroupIds: [!Ref CacheSecurityGroupId]
       UserGroupId: !Ref UserGroup
+      KmsKeyId: !Ref DataKeyArn
       CacheUsageLimits:
         DataStorage:
           Maximum: 1
@@ -123,5 +108,3 @@ Outputs:
     Value: !GetAtt Cache.Endpoint.Port
   CacheSecretArn:
     Value: !Ref AppUserSecret
-  SecretsKeyArn:
-    Value: !GetAtt SecretsKey.Arn

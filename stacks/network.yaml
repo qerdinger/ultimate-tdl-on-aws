@@ -6,6 +6,8 @@ Parameters:
     Type: String
   TodosTableArn:
     Type: String
+  VaultsTableArn:
+    Type: String
 
 Conditions:
   # prod gets a NAT gateway per AZ (survives an AZ outage); dev shares one to save cost
@@ -184,7 +186,7 @@ Resources:
       RouteTableId: !Ref PrivateRouteTableB
 
   # Free gateway endpoint: DynamoDB traffic stays off the NAT (no NAT data charges).
-  # Its policy only allows the todo actions on the todos table.
+  # Its policy only allows the app's actions on the app's two tables, over TLS.
   DynamoDbEndpoint:
     Type: AWS::EC2::VPCEndpoint
     Properties:
@@ -199,10 +201,18 @@ Resources:
             Principal: "*"
             Action:
               - dynamodb:Query
+              - dynamodb:GetItem
               - dynamodb:PutItem
               - dynamodb:UpdateItem
               - dynamodb:DeleteItem
-            Resource: !Ref TodosTableArn
+              - dynamodb:BatchWriteItem
+            Resource: [!Ref TodosTableArn, !Ref VaultsTableArn]
+          - Effect: Deny
+            Principal: "*"
+            Action: "dynamodb:*"
+            Resource: "*"
+            Condition:
+              Bool: { "aws:SecureTransport": "false" }
 
   # --- Security groups ------------------------------------------------------
 

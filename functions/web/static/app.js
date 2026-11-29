@@ -28,6 +28,12 @@ async function cognito(action, payload) {
 
 let session = loadSession();
 
+// End-to-end encryption state (see vault.js). The unlocked data key lives only
+// in memory: reloading the page or signing out means unlocking again.
+let dataKey = null;
+let vaultRecord = null;
+let userId = "";
+
 function loadSession() {
   try {
     return JSON.parse(localStorage.getItem(SESSION_KEY));
@@ -49,6 +55,8 @@ function setSession(result, previousRefreshToken) {
 
 function clearSession() {
   session = null;
+  dataKey = null;
+  vaultRecord = null;
   localStorage.removeItem(SESSION_KEY);
 }
 
@@ -101,7 +109,11 @@ async function api(method, path, body) {
   if (res.status === 401) throw new SessionExpired("Your session expired. Please sign in again.");
   if (res.status === 204) return null;
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || data.message || `Request failed (${res.status})`);
+  if (!res.ok) {
+    const err = new Error(data.error || data.message || `Request failed (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
@@ -130,13 +142,15 @@ function setPendingEmail(email) {
   document.querySelectorAll("[data-pending-email]").forEach((el) => (el.textContent = email));
 }
 
-function showAuth(formId) {
-  $("#todo-view").hidden = true;
-  $("#user-box").hidden = true;
-  $("#auth-view").hidden = false;
-  for (const form of $("#auth-view").querySelectorAll("form")) form.hidden = form.id !== formId;
-  $(`#${formId} input`)?.focus();
+function showForm(viewId, formId) {
+  for (const view of ["#auth-view", "#vault-view", "#todo-view"]) $(view).hidden = view !== viewId;
+  $("#user-box").hidden = viewId === "#auth-view";
+  for (const form of $(viewId).querySelectorAll("form")) form.hidden = formId ? form.id !== formId : false;
+  $(`${viewId} form:not([hidden]) input`)?.focus();
 }
+
+const showAuth = (formId) => showForm("#auth-view", formId);
+const showVault = (formId) => showForm("#vault-view", formId);
 
 // Wire a form: disable its button while the async handler runs, show errors.
 function onSubmit(form, handler) {
@@ -233,6 +247,7 @@ onSubmit($("#reset-form"), async (data) => {
   });
   $("#reset-form").reset();
   showAuth("sign-in-form");
+  // Todos stay readable: they're locked by the encryption passphrase, not the sign-in password
   showMessage("Password changed. You can sign in now.", "info");
 });
 
@@ -252,17 +267,89 @@ $("#sign-out").addEventListener("click", async () => {
   showAuth("sign-in-form");
 });
 
+// --- Encryption vault -------------------------------------------------------
+
+// After sign-in: set up the vault (first time) or unlock it.
+async function enterApp() {
+  const claims = jwtClaims(session.idToken);
+  $("#user-email").textContent = claims.email;
+  userId = claims.sub; // bound into every ciphertext; the API uses the same sub
+  if (dataKey) return showTodos();
+  try {
+    vaultRecord = await api("GET", "/vault");
+    showVault("unlock-form");
+  } catch (err) {
+    if (err.status !== 404) throw err;
+    vaultRecord = null;
+    showVault("create-vault-form");
+  }
+}
+
+onSubmit($("#create-vault-form"), async (data) => {
+  const passphrase = data.get("passphrase");
+  if (passphrase.length < 12) throw new Error("Use at least 12 characters.");
+  if (passphrase !== data.get("confirm")) throw new Error("The passphrases don't match.");
+  const { key, record } = await Vault.create(passphrase);
+  try {
+    await api("PUT", "/vault", record);
+  } catch (err) {
+    if (err.status !== 409) throw err;
+    // Another device set one up in the meantime: use that one
+    $("#create-vault-form").reset();
+    await enterApp();
+    throw new Error("A passphrase was already set on another device. Unlock with that one.");
+  }
+  vaultRecord = record;
+  dataKey = key;
+  $("#create-vault-form").reset();
+  await showTodos();
+});
+
+onSubmit($("#unlock-form"), async (data) => {
+  dataKey = await Vault.unlock(data.get("passphrase"), vaultRecord);
+  $("#unlock-form").reset();
+  await showTodos();
+});
+
+$("#reset-vault").addEventListener("click", async () => {
+  const sure = confirm(
+    "Reset your encryption passphrase?\n\nWithout the old passphrase your todos can't be decrypted, " +
+      "so they will all be permanently deleted.",
+  );
+  if (!sure) return;
+  try {
+    await api("DELETE", "/vault");
+    vaultRecord = null;
+    dataKey = null;
+    todos = [];
+    showVault("create-vault-form");
+    showMessage("All todos deleted. Choose a new passphrase.", "info");
+  } catch (err) {
+    fail(err);
+  }
+});
+
 // --- Todos ------------------------------------------------------------------
 
+// Client-side shape: { todoId, createdAt, title, done, unreadable }
 let todos = [];
 let filter = "all";
 
-async function enterApp() {
-  $("#auth-view").hidden = true;
-  $("#todo-view").hidden = false;
-  $("#user-box").hidden = false;
-  $("#user-email").textContent = jwtClaims(session.idToken).email;
-  todos = await api("GET", "/todos");
+async function decryptTodo(item) {
+  try {
+    const { title, done } = await Vault.decryptTodo(dataKey, userId, item.todoId, item.data);
+    return { todoId: item.todoId, createdAt: item.createdAt, title, done, unreadable: false };
+  } catch {
+    // Tampered with, moved from another todo, or encrypted with a different key
+    return { todoId: item.todoId, createdAt: item.createdAt, title: "Unreadable todo", done: false, unreadable: true };
+  }
+}
+
+const encryptTodo = (todoId, title, done) => Vault.encryptTodo(dataKey, userId, todoId, { title, done });
+
+async function showTodos() {
+  showForm("#todo-view");
+  todos = await Promise.all((await api("GET", "/todos")).map(decryptTodo));
   render();
   $("#add-form input").focus();
 }
@@ -288,16 +375,19 @@ function render() {
 
 function todoItem(todo) {
   const li = document.createElement("li");
-  li.className = todo.done ? "todo done" : "todo";
+  li.className = `todo${todo.done ? " done" : ""}${todo.unreadable ? " unreadable" : ""}`;
 
   const check = document.createElement("input");
   check.type = "checkbox";
   check.checked = todo.done;
+  check.disabled = todo.unreadable;
   check.setAttribute("aria-label", `Mark "${todo.title}" as ${todo.done ? "not done" : "done"}`);
   check.addEventListener("change", async () => {
     check.disabled = true;
     try {
-      replaceTodo(await api("PATCH", `/todos/${todo.todoId}`, { done: check.checked }));
+      const data = await encryptTodo(todo.todoId, todo.title, check.checked);
+      await api("PATCH", `/todos/${todo.todoId}`, { data });
+      replaceTodo({ ...todo, done: check.checked });
       render();
     } catch (err) {
       check.checked = todo.done;
@@ -309,8 +399,12 @@ function todoItem(todo) {
   const title = document.createElement("span");
   title.className = "title";
   title.textContent = todo.title;
-  title.title = "Double-click to edit";
-  title.addEventListener("dblclick", () => startEdit(li, title, todo));
+  if (todo.unreadable) {
+    title.title = "This todo couldn't be decrypted with your key. You can delete it.";
+  } else {
+    title.title = "Double-click to edit";
+    title.addEventListener("dblclick", () => startEdit(li, title, todo));
+  }
 
   const remove = document.createElement("button");
   remove.type = "button";
@@ -350,7 +444,9 @@ function startEdit(li, title, todo) {
     const value = input.value.trim();
     if (save && value && value !== todo.title) {
       try {
-        replaceTodo(await api("PATCH", `/todos/${todo.todoId}`, { title: value }));
+        const data = await encryptTodo(todo.todoId, value, todo.done);
+        await api("PATCH", `/todos/${todo.todoId}`, { data });
+        replaceTodo({ ...todo, title: value });
       } catch (err) {
         fail(err);
       }
@@ -365,8 +461,12 @@ function startEdit(li, title, todo) {
 }
 
 onSubmit($("#add-form"), async (data) => {
-  const created = await api("POST", "/todos", { title: data.get("title").trim() });
-  todos.push(created);
+  const title = data.get("title").trim();
+  if (!title) return;
+  // The id is chosen here because it's bound into the ciphertext
+  const todoId = crypto.randomUUID();
+  const created = await api("POST", "/todos", { todoId, data: await encryptTodo(todoId, title, false) });
+  todos.push({ todoId, createdAt: created.createdAt, title, done: false, unreadable: false });
   $("#add-form").reset();
   render();
 });

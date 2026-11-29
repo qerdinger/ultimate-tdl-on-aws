@@ -16,6 +16,24 @@ if ! aws s3api head-bucket --bucket "${BUCKET}" 2>/dev/null; then
   aws s3 mb "s3://${BUCKET}" --region "${REGION}"
 fi
 
+# Artifact bucket (holds code and templates, so harden it; idempotent on every run):
+# private, encrypted at rest with KMS, reachable over TLS only
+aws s3api put-public-access-block --bucket "${BUCKET}" --public-access-block-configuration \
+  BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+aws s3api put-bucket-encryption --bucket "${BUCKET}" --server-side-encryption-configuration \
+  '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"aws:kms"},"BucketKeyEnabled":true}]}'
+aws s3api put-bucket-policy --bucket "${BUCKET}" --policy "{
+  \"Version\": \"2012-10-17\",
+  \"Statement\": [{
+    \"Sid\": \"DenyInsecureTransport\",
+    \"Effect\": \"Deny\",
+    \"Principal\": \"*\",
+    \"Action\": \"s3:*\",
+    \"Resource\": [\"arn:aws:s3:::${BUCKET}\", \"arn:aws:s3:::${BUCKET}/*\"],
+    \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}
+  }]
+}"
+
 # Third-party packages, installed for the Lambda platform (Linux arm64, Python 3.13)
 rm -rf "${DIR}/.build/layers/deps"
 python3 -m pip install -q \

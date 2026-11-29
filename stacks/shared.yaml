@@ -1,12 +1,15 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: multilambda - shared resources (todos DynamoDB table)
+Description: multilambda - shared resources (todos and vaults DynamoDB tables, encrypted with the data key)
 
 Parameters:
   Env:
     Type: String
+  DataKeyArn:
+    Type: String
 
 Resources:
-  # One partition per user (userId = Cognito sub), one item per todo
+  # One partition per user (userId = Cognito sub), one item per todo.
+  # Todo contents are ciphertext from the browser; the table only sees ids and timestamps.
   TodosTable:
     Type: AWS::DynamoDB::Table
     Properties:
@@ -24,9 +27,36 @@ Resources:
           KeyType: RANGE
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DataKeyArn
+
+  # One item per user: their data key, wrapped by their passphrase in the browser
+  VaultsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub multilambda-vaults-${Env}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: userId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: userId
+          KeyType: HASH
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DataKeyArn
 
 Outputs:
   TodosTableName:
     Value: !Ref TodosTable
   TodosTableArn:
     Value: !GetAtt TodosTable.Arn
+  VaultsTableName:
+    Value: !Ref VaultsTable
+  VaultsTableArn:
+    Value: !GetAtt VaultsTable.Arn

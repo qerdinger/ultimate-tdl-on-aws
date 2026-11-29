@@ -133,3 +133,7 @@ button.link:hover { text-decoration: underline; }
   font-weight: 500;
 }
 .filters button[aria-pressed="true"] { border-color: var(--border); color: var(--text); }
+
+.hint { color: var(--muted); font-size: 0.85rem; margin: 0 0 12px; }
+button.link.danger { color: var(--danger); }
+.todo.unreadable .title { color: var(--danger); font-style: italic; }

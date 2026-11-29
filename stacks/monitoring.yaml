@@ -18,6 +18,12 @@ Parameters:
     Type: String
   DeleteTodoLogGroup:
     Type: String
+  VaultLogGroup:
+    Type: String
+  AlertsKeyArn:
+    Type: String
+  LogsKeyArn:
+    Type: String
 
 Conditions:
   HasEmail: !Not [!Equals [!Ref AlarmEmail, ""]]
@@ -29,6 +35,7 @@ Resources:
     Type: AWS::SNS::Topic
     Properties:
       TopicName: !Sub multilambda-${Env}-alerts
+      KmsMasterKeyId: !Ref AlertsKeyArn
       Subscription: !If
         - HasEmail
         - [{ Endpoint: !Ref AlarmEmail, Protocol: email }]
@@ -49,6 +56,12 @@ Resources:
             Resource: !Ref AlertTopic
             Condition:
               StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+          - Effect: Deny
+            Principal: "*"
+            Action: sns:Publish
+            Resource: !Ref AlertTopic
+            Condition:
+              Bool: { "aws:SecureTransport": "false" }
 
   # --- Lambda ---------------------------------------------------------------
   # Errors = unhandled exceptions and timeouts (validation 4xx responses are not errors)
@@ -121,6 +134,23 @@ Resources:
       AlarmActions: [!Ref AlertTopic]
       OKActions: [!Ref AlertTopic]
 
+  VaultErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub multilambda-${Env}-vault-errors
+      AlarmDescription: vault raised an unhandled error or timed out (users may be unable to unlock)
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{ Name: FunctionName, Value: !Sub "multilambda-vault-${Env}" }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
   WebErrorsAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -143,7 +173,7 @@ Resources:
     Type: AWS::CloudWatch::Alarm
     Properties:
       AlarmName: !Sub multilambda-${Env}-lambda-throttles
-      AlarmDescription: At least one function was throttled (concurrency limit reached)
+      AlarmDescription: At least one of the 6 functions was throttled (concurrency limit reached)
       EvaluationPeriods: 1
       Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
@@ -152,7 +182,7 @@ Resources:
       OKActions: [!Ref AlertTopic]
       Metrics:
         - Id: total
-          Expression: FILL(list, 0) + FILL(create, 0) + FILL(upd, 0) + FILL(del, 0) + FILL(web, 0)
+          Expression: FILL(list, 0) + FILL(create, 0) + FILL(upd, 0) + FILL(del, 0) + FILL(vault, 0) + FILL(web, 0)
           Label: Throttles (all functions)
         - Id: list
           ReturnData: false
@@ -188,6 +218,15 @@ Resources:
               Namespace: AWS/Lambda
               MetricName: Throttles
               Dimensions: [{ Name: FunctionName, Value: !Sub "multilambda-delete-todo-${Env}" }]
+            Period: 300
+            Stat: Sum
+        - Id: vault
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/Lambda
+              MetricName: Throttles
+              Dimensions: [{ Name: FunctionName, Value: !Sub "multilambda-vault-${Env}" }]
             Period: 300
             Stat: Sum
         - Id: web
@@ -320,6 +359,17 @@ Resources:
           MetricValue: "1"
           Unit: Count
 
+  VaultCacheDegradedFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref VaultLogGroup
+      FilterPattern: '"cache degraded"'
+      MetricTransformations:
+        - MetricNamespace: !Sub multilambda/${Env}
+          MetricName: CacheDegraded
+          MetricValue: "1"
+          Unit: Count
+
   CacheDegradedAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -379,6 +429,7 @@ Resources:
     Properties:
       LogGroupName: !Sub /aws/events/multilambda-${Env}
       RetentionInDays: 90
+      KmsKeyId: !Ref LogsKeyArn
 
   # EventBridge needs a log resource policy to write into the group
   OpsEventsLogPolicy:

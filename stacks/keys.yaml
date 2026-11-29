@@ -1,0 +1,151 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: multilambda - customer-managed KMS keys, one per kind of data, all with automatic rotation
+
+Parameters:
+  Env:
+    Type: String
+
+Resources:
+  # Every key policy starts by delegating to IAM (EnableIamPolicies): a principal in
+  # this account can use the key only if its IAM policy also allows it. Extra
+  # statements let specific AWS services use the key on our behalf.
+
+  # DynamoDB tables, ElastiCache, and Lambda environment variables
+  DataKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: !Sub multilambda ${Env} - DynamoDB, ElastiCache and Lambda environment variables
+      EnableKeyRotation: true
+      PendingWindowInDays: 7
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: EnableIamPolicies
+            Effect: Allow
+            Principal: { AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root" }
+            Action: kms:*
+            Resource: "*"
+          # AWS's standard pattern for these services: usable only through them, only from this account
+          - Sid: AllowDynamoDbAndElastiCache
+            Effect: Allow
+            Principal: { AWS: "*" }
+            Action:
+              - kms:Encrypt
+              - kms:Decrypt
+              - kms:ReEncrypt*
+              - kms:GenerateDataKey*
+              - kms:CreateGrant
+              - kms:DescribeKey
+            Resource: "*"
+            Condition:
+              StringEquals:
+                "kms:CallerAccount": !Ref AWS::AccountId
+                "kms:ViaService":
+                  - !Sub dynamodb.${AWS::Region}.amazonaws.com
+                  - !Sub elasticache.${AWS::Region}.amazonaws.com
+
+  DataKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub alias/multilambda-${Env}-data
+      TargetKeyId: !Ref DataKey
+
+  # Secrets Manager secrets (cache passwords)
+  SecretsKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: !Sub multilambda ${Env} - Secrets Manager secrets
+      EnableKeyRotation: true
+      PendingWindowInDays: 7
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: EnableIamPolicies
+            Effect: Allow
+            Principal: { AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root" }
+            Action: kms:*
+            Resource: "*"
+
+  SecretsKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub alias/multilambda-${Env}-secrets
+      TargetKeyId: !Ref SecretsKey
+
+  # CloudWatch Logs: Lambda log groups and the EventBridge ops log
+  LogsKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: !Sub multilambda ${Env} - CloudWatch Logs
+      EnableKeyRotation: true
+      PendingWindowInDays: 7
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: EnableIamPolicies
+            Effect: Allow
+            Principal: { AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root" }
+            Action: kms:*
+            Resource: "*"
+          # Only for this environment's log groups (the encryption context names the group)
+          - Sid: AllowCloudWatchLogs
+            Effect: Allow
+            Principal: { Service: !Sub "logs.${AWS::Region}.amazonaws.com" }
+            Action:
+              - kms:Encrypt*
+              - kms:Decrypt*
+              - kms:ReEncrypt*
+              - kms:GenerateDataKey*
+              - kms:Describe*
+            Resource: "*"
+            Condition:
+              ArnLike:
+                "kms:EncryptionContext:aws:logs:arn":
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/multilambda-*-${Env}"
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/events/multilambda-${Env}"
+
+  LogsKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub alias/multilambda-${Env}-logs
+      TargetKeyId: !Ref LogsKey
+
+  # SNS alerts topic: alarms and EventBridge must be able to publish to it
+  AlertsKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: !Sub multilambda ${Env} - SNS alerts topic
+      EnableKeyRotation: true
+      PendingWindowInDays: 7
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: EnableIamPolicies
+            Effect: Allow
+            Principal: { AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root" }
+            Action: kms:*
+            Resource: "*"
+          - Sid: AllowAlarmAndEventPublishers
+            Effect: Allow
+            Principal:
+              Service: [cloudwatch.amazonaws.com, events.amazonaws.com]
+            Action: [kms:GenerateDataKey*, kms:Decrypt]
+            Resource: "*"
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+
+  AlertsKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub alias/multilambda-${Env}-alerts
+      TargetKeyId: !Ref AlertsKey
+
+Outputs:
+  DataKeyArn:
+    Value: !GetAtt DataKey.Arn
+  SecretsKeyArn:
+    Value: !GetAtt SecretsKey.Arn
+  LogsKeyArn:
+    Value: !GetAtt LogsKey.Arn
+  AlertsKeyArn:
+    Value: !GetAtt AlertsKey.Arn

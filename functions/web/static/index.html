@@ -6,6 +6,7 @@
   <title>Todos</title>
   <link rel="stylesheet" href="styles.css">
   <script src="config.js"></script>
+  <script src="vault.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -71,7 +72,33 @@
       </form>
     </section>
 
+    <section id="vault-view" hidden>
+      <form id="create-vault-form" class="stack" hidden>
+        <h2>Set your encryption passphrase</h2>
+        <p>Your todos are encrypted in this browser before they're sent, and only this
+          passphrase can unlock them. It never leaves your device.
+          <strong>If you forget it, your todos can't be recovered, by anyone.</strong></p>
+        <label>Passphrase
+          <input name="passphrase" type="password" autocomplete="new-password" minlength="12" required>
+          <small>At least 12 characters. Use a different one from your sign-in password.</small>
+        </label>
+        <label>Confirm passphrase <input name="confirm" type="password" autocomplete="new-password" minlength="12" required></label>
+        <button type="submit">Encrypt my todos</button>
+      </form>
+
+      <form id="unlock-form" class="stack" hidden>
+        <h2>Unlock your todos</h2>
+        <p>Enter your encryption passphrase. It's checked in this browser and never sent anywhere.</p>
+        <label>Passphrase <input name="passphrase" type="password" autocomplete="off" required></label>
+        <button type="submit">Unlock</button>
+        <p class="links">
+          <button type="button" class="link danger" id="reset-vault">Forgot it? Reset and delete all my todos</button>
+        </p>
+      </form>
+    </section>
+
     <section id="todo-view" hidden>
+      <p class="hint">End-to-end encrypted: only your passphrase can read these.</p>
       <form id="add-form" class="add">
         <input name="title" maxlength="200" placeholder="What needs doing?" aria-label="New todo" autocomplete="off" required>
         <button type="submit">Add</button>

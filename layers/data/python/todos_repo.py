@@ -1,9 +1,13 @@
 """Data layer: DynamoDB access for todos. Every call is scoped to one user's partition.
 
+Todos are end-to-end encrypted: `data` is ciphertext produced in the browser
+(see functions/web/static/vault.js), so the server stores and returns it without
+being able to read it. The server only checks its shape and size.
+
 Lists are cached per user (cache-aside); every successful write invalidates that user's entry.
 """
 import os
-import uuid
+import re
 from datetime import datetime, timezone
 
 import boto3
@@ -12,17 +16,21 @@ from botocore.exceptions import ClientError
 
 import cache
 
-MAX_TITLE_LENGTH = 200
+# A 200-character title is at most ~1,150 base64 characters once encrypted
+MAX_DATA_LENGTH = 2048
+_DATA = re.compile(r"^v1\.[A-Za-z0-9+/]+={0,2}$")  # "v1." + base64(iv || ciphertext)
+# The browser picks the id (crypto.randomUUID) because it's bound into the ciphertext
+_TODO_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 _table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
 
 
-def clean_title(value):
-    """Return the trimmed title, or None if it is not a 1..MAX_TITLE_LENGTH string."""
-    if not isinstance(value, str):
-        return None
-    value = value.strip()
-    return value if 0 < len(value) <= MAX_TITLE_LENGTH else None
+def valid_data(value):
+    return isinstance(value, str) and len(value) <= MAX_DATA_LENGTH and bool(_DATA.match(value))
+
+
+def valid_todo_id(value):
+    return isinstance(value, str) and bool(_TODO_ID.match(value))
 
 
 def _public(item):
@@ -33,46 +41,54 @@ def _missing(error):
     return error.response["Error"]["Code"] == "ConditionalCheckFailedException"
 
 
+def _query_all(user_id, **kwargs):
+    items = []
+    kwargs["KeyConditionExpression"] = Key("userId").eq(user_id)
+    while True:
+        page = _table.query(**kwargs)
+        items += page.get("Items", [])
+        if "LastEvaluatedKey" not in page:
+            return items
+        kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+
 def list_for(user_id):
     cached = cache.get_list(user_id)
     if cached is not None:
         return cached
 
-    items = []
-    kwargs = {"KeyConditionExpression": Key("userId").eq(user_id)}
-    while True:
-        page = _table.query(**kwargs)
-        items += page.get("Items", [])
-        if "LastEvaluatedKey" not in page:
-            break
-        kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
-    todos = sorted((_public(i) for i in items), key=lambda t: t["createdAt"])
+    todos = sorted((_public(i) for i in _query_all(user_id)), key=lambda t: t["createdAt"])
     cache.set_list(user_id, todos)
     return todos
 
 
-def create(user_id, title):
+def create(user_id, todo_id, data):
+    """Returns the new todo, or None if this user already has a todo with that id."""
     item = {
         "userId": user_id,
-        "todoId": str(uuid.uuid4()),
-        "title": title,
-        "done": False,
+        "todoId": todo_id,
+        "data": data,
         "createdAt": datetime.now(timezone.utc).isoformat(),
     }
-    _table.put_item(Item=item)
+    try:
+        _table.put_item(Item=item, ConditionExpression="attribute_not_exists(todoId)")
+    except ClientError as e:
+        if _missing(e):
+            return None
+        raise
     cache.invalidate(user_id)
     return _public(item)
 
 
-def update(user_id, todo_id, changes):
-    """Apply changes (title and/or done). Returns the updated todo, or None if it doesn't exist."""
+def update(user_id, todo_id, data):
+    """Replace the todo's ciphertext. Returns the updated todo, or None if it doesn't exist."""
     try:
         resp = _table.update_item(
             Key={"userId": user_id, "todoId": todo_id},
-            UpdateExpression="SET " + ", ".join(f"#{k} = :{k}" for k in changes),
+            UpdateExpression="SET #data = :data",
             ConditionExpression="attribute_exists(todoId)",
-            ExpressionAttributeNames={f"#{k}": k for k in changes},
-            ExpressionAttributeValues={f":{k}": v for k, v in changes.items()},
+            ExpressionAttributeNames={"#data": "data"},
+            ExpressionAttributeValues={":data": data},
             ReturnValues="ALL_NEW",
         )
     except ClientError as e:
@@ -96,3 +112,12 @@ def delete(user_id, todo_id):
         raise
     cache.invalidate(user_id)
     return True
+
+
+def delete_all(user_id):
+    """Delete every todo of this user (used when they reset a forgotten passphrase)."""
+    keys = _query_all(user_id, ProjectionExpression="userId, todoId")
+    with _table.batch_writer() as batch:
+        for key in keys:
+            batch.delete_item(Key={"userId": key["userId"], "todoId": key["todoId"]})
+    cache.invalidate(user_id)

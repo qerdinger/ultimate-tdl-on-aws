@@ -1,11 +1,16 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: multilambda - web + todo Lambdas behind one API Gateway HTTP API with a Cognito JWT authorizer
+Description: multilambda - web, todo and vault Lambdas behind one API Gateway HTTP API with a Cognito JWT authorizer
 
 Parameters:
   Env:
     Type: String
   TodosTableName:
     Type: String
+  VaultsTableName:
+    Type: String
+  DataKeyArn:
+    Type: String
+    Description: KMS key encrypting every function's environment variables
   IssuerUrl:
     Type: String
   UserPoolClientId:
@@ -28,6 +33,8 @@ Parameters:
     Type: String
   DeleteTodoRoleArn:
     Type: String
+  VaultRoleArn:
+    Type: String
   WebRoleArn:
     Type: String
   ListTodosLogGroup:
@@ -37,6 +44,8 @@ Parameters:
   UpdateTodoLogGroup:
     Type: String
   DeleteTodoLogGroup:
+    Type: String
+  VaultLogGroup:
     Type: String
   WebLogGroup:
     Type: String
@@ -58,6 +67,7 @@ Resources:
       Architectures: [arm64]
       Handler: index.handler
       Timeout: 10
+      KmsKeyArn: !Ref DataKeyArn
       Role: !Ref ListTodosRoleArn
       LoggingConfig:
         LogGroup: !Ref ListTodosLogGroup
@@ -81,6 +91,7 @@ Resources:
       Architectures: [arm64]
       Handler: index.handler
       Timeout: 10
+      KmsKeyArn: !Ref DataKeyArn
       Role: !Ref CreateTodoRoleArn
       LoggingConfig:
         LogGroup: !Ref CreateTodoLogGroup
@@ -104,6 +115,7 @@ Resources:
       Architectures: [arm64]
       Handler: index.handler
       Timeout: 10
+      KmsKeyArn: !Ref DataKeyArn
       Role: !Ref UpdateTodoRoleArn
       LoggingConfig:
         LogGroup: !Ref UpdateTodoLogGroup
@@ -127,6 +139,7 @@ Resources:
       Architectures: [arm64]
       Handler: index.handler
       Timeout: 10
+      KmsKeyArn: !Ref DataKeyArn
       Role: !Ref DeleteTodoRoleArn
       LoggingConfig:
         LogGroup: !Ref DeleteTodoLogGroup
@@ -142,6 +155,32 @@ Resources:
           CACHE_SECRET_ARN: !Ref CacheSecretArn
       Code: ../functions/delete_todo
 
+  # GET/PUT/DELETE /vault: the user's passphrase-wrapped data key
+  VaultFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub multilambda-vault-${Env}
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Timeout: 30  # a reset deletes all of the user's todos
+      KmsKeyArn: !Ref DataKeyArn
+      Role: !Ref VaultRoleArn
+      LoggingConfig:
+        LogGroup: !Ref VaultLogGroup
+      Layers: [!Ref CommonLayerArn, !Ref DataLayerArn, !Ref DepsLayerArn]
+      VpcConfig:
+        SubnetIds: !Ref SubnetIds
+        SecurityGroupIds: [!Ref LambdaSecurityGroupId]
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref TodosTableName
+          VAULTS_TABLE_NAME: !Ref VaultsTableName
+          CACHE_HOST: !Ref CacheHost
+          CACHE_PORT: !Ref CachePort
+          CACHE_SECRET_ARN: !Ref CacheSecretArn
+      Code: ../functions/vault
+
   # --- Web Lambda (serves the frontend; no VPC, no data access) -------------
 
   WebFunction:
@@ -152,6 +191,7 @@ Resources:
       Architectures: [arm64]
       Handler: index.handler
       Timeout: 5
+      KmsKeyArn: !Ref DataKeyArn
       Role: !Ref WebRoleArn
       LoggingConfig:
         LogGroup: !Ref WebLogGroup
@@ -224,6 +264,14 @@ Resources:
       IntegrationUri: !GetAtt DeleteTodoFunction.Arn
       PayloadFormatVersion: "2.0"
 
+  VaultIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt VaultFunction.Arn
+      PayloadFormatVersion: "2.0"
+
   WebIntegration:
     Type: AWS::ApiGatewayV2::Integration
     Properties:
@@ -267,6 +315,33 @@ Resources:
       AuthorizationType: JWT
       AuthorizerId: !Ref JwtAuthorizer
       Target: !Sub integrations/${DeleteTodoIntegration}
+
+  GetVaultRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /vault
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${VaultIntegration}
+
+  PutVaultRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /vault
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${VaultIntegration}
+
+  DeleteVaultRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /vault
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${VaultIntegration}
 
   # Public: the page itself. The more specific /todos routes above take precedence.
   WebRootRoute:
@@ -313,6 +388,14 @@ Resources:
     Properties:
       Action: lambda:InvokeFunction
       FunctionName: !Ref DeleteTodoFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  VaultPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref VaultFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
 
